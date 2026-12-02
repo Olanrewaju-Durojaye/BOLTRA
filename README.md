@@ -2,7 +2,7 @@
 
 <img width="1983" height="793" alt="boltra-logo" src="https://github.com/user-attachments/assets/4772ab8a-9cbe-4e91-940b-5cf81e0fad53" />
 
-**BOLTRA — BoltzGen Orchestration Layer for Targeted Design and Results Analysis**
+**BOLTRA - BoltzGen Orchestration Layer for Targeted design and Results Analysis**
 is an independent, menu-driven companion to BoltzGen. It converts common design
 questions into validated BoltzGen specifications, manages interrupted projects,
 and turns output metrics into traceable candidate-selection reports.
