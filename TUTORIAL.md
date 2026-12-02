@@ -27,7 +27,7 @@ free -h
 
 BoltzGen's model/data download is several gigabytes, while design outputs can grow
 substantially with design count and target size. A GPU is strongly recommended.
-For a workstation with about 32 GiB RAM, 16–32 GiB swap is a useful safety margin;
+For a workstation with about 32 GiB RAM, 16-32 GiB swap is a useful safety margin;
 swap prevents some abrupt failures but is not a substitute for RAM and is slower.
 
 To inspect existing swap:
