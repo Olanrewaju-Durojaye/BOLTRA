@@ -41,28 +41,35 @@ def discover_scaffolds(kind: str, extra_root: Path | None = None) -> list[Scaffo
     if directory_name is None:
         raise ValueError("Scaffold kind must be nanobody or antibody")
     directories: list[Path] = []
-    roots = ([extra_root.expanduser().resolve()] if extra_root is not None else []) + _candidate_roots()
+    # A caller-supplied root is an explicit search location.  Do not merge it
+    # with machine-specific defaults: doing so makes the result depend on an
+    # unrelated BOLTZGEN_ROOT, checkout in the user's home directory, or
+    # installed distribution.  With no explicit root, retain broad automatic
+    # discovery for the interactive workflow.
+    roots = [extra_root.expanduser().resolve()] if extra_root is not None else _candidate_roots()
     for root in roots:
         direct = root if root.name == directory_name else root / directory_name
         for candidate in (root / "example" / directory_name, direct,
                           root / "boltzgen" / "example" / directory_name):
             if candidate.is_dir() and candidate not in directories:
                 directories.append(candidate)
-    # Wheels may place examples or resources below package-specific directories
-    # that cannot be inferred reliably from the distribution root alone.
-    try:
-        distribution = importlib.metadata.distribution("boltzgen")
-        for entry in distribution.files or []:
-            if directory_name not in entry.parts:
-                continue
-            located = Path(distribution.locate_file(entry)).resolve()
-            candidate = located if located.is_dir() else located.parent
-            while candidate.name != directory_name and candidate != candidate.parent:
-                candidate = candidate.parent
-            if candidate.name == directory_name and candidate.is_dir() and candidate not in directories:
-                directories.append(candidate)
-    except importlib.metadata.PackageNotFoundError:
-        pass
+    if extra_root is None:
+        # Wheels may place examples or resources below package-specific
+        # directories that cannot be inferred reliably from the distribution
+        # root alone.
+        try:
+            distribution = importlib.metadata.distribution("boltzgen")
+            for entry in distribution.files or []:
+                if directory_name not in entry.parts:
+                    continue
+                located = Path(distribution.locate_file(entry)).resolve()
+                candidate = located if located.is_dir() else located.parent
+                while candidate.name != directory_name and candidate != candidate.parent:
+                    candidate = candidate.parent
+                if candidate.name == directory_name and candidate.is_dir() and candidate not in directories:
+                    directories.append(candidate)
+        except importlib.metadata.PackageNotFoundError:
+            pass
     discovered: dict[str, Scaffold] = {}
     for directory in directories:
         for yaml_path in sorted([*directory.glob("*.yaml"), *directory.glob("*.yml")]):

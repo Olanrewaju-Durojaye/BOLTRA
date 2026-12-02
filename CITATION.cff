@@ -1,11 +1,13 @@
 cff-version: 1.2.0
 message: "If you use BOLTRA, please cite this software release and the underlying BoltzGen software."
-title: "BOLTRA: BoltzGen Orchestration Layer for Targeted design and Results Analysis"
+title: "BOLTRA: BoltzGen Orchestration Layer for Targeted Design and Results Analysis"
 type: software
-version: 1.0.0
-date-released: 2026-09-21
+version: 1.0.1
+date-released: 2026-12-02
+repository-code: "https://github.com/Olanrewaju-Durojaye/BOLTRA"
 authors:
-  Olanrewaju Ayodeji Durojaye, Soukayna Baammi, Mohamed Moussaoui, Salaheddine EL HADAD, Loubna ALIMOUSSA, Rachid BENHIDA, Rachid Daoud
+  - family-names: Durojaye
+    given-names: Olanrewaju Ayodeji
 license: MIT
 abstract: >-
   BOLTRA is an independent, menu-driven orchestration, recovery, residue-mapping,

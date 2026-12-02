@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.0.1 (2026-12-02)
+
+- Add source-aware retrospective analysis across multiple compatible BoltzGen metric
+  tables, preserving source files, run labels, original identifiers, and unique
+  composite analysis identifiers.
+- Add multiple named screening profiles with strict or inclusive comparison operators,
+  transparent explicit inclusions, and profile-overlap reporting.
+- Block project-level post-design analysis when the artifact audit detects incomplete
+  configured stages, directing the user to stage-aware recovery first.
+- Warn when the detected BoltzGen version differs from the tested and supported
+  BoltzGen 0.3.2 environment.
+- Add regression coverage for PDB/mmCIF numbering gaps and insertion codes, 19/20
+  incomplete metric outputs, missing overview reports, empty artifacts, interrupted
+  command logging, source-ID collisions, multi-profile screening, and scaffold-root
+  isolation.
+- Use mmCIF `label_asym_id` values in native BoltzGen specifications while retaining
+  and reporting the corresponding author chain identifiers in mapping records.
+- Use numeric mmCIF `label_seq_id` values as BoltzGen residue indices instead of
+  renumbering resolved coordinates from one, preserving internal unresolved gaps.
+- Reject redesign masks covering every resolved residue because BoltzGen 0.3.2
+  analysis requires fixed structural atoms for its occlusion/SASA calculations.
+- Distinguish incomplete upstream analysis from valid native filtering reductions:
+  a smaller final table is accepted when analysis is complete and BoltzGen has
+  intentionally removed duplicate designs.
+
 ## 1.0.0
 
 - Declare the first documented, seven-mode public release.

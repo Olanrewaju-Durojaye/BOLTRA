@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 GIB = 1024 ** 3
+SUPPORTED_BOLTZGEN_VERSIONS = {"0.3.2"}
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,28 @@ def boltzgen_version() -> str:
     return (result.stdout or result.stderr).strip() or "unknown"
 
 
+def normalized_boltzgen_version(value: str | None = None) -> str | None:
+    """Extract a semantic version from BoltzGen's command-line response."""
+    import re
+
+    text = boltzgen_version() if value is None else value
+    match = re.search(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)", text)
+    return match.group(1) if match else None
+
+
+def boltzgen_compatibility_warning(value: str | None = None) -> str | None:
+    detected = normalized_boltzgen_version(value)
+    supported = ", ".join(sorted(SUPPORTED_BOLTZGEN_VERSIONS))
+    if detected is None:
+        return f"Could not determine the BoltzGen version; BOLTRA was tested with {supported}."
+    if detected not in SUPPORTED_BOLTZGEN_VERSIONS:
+        return (
+            f"Detected BoltzGen {detected}; this BOLTRA release was tested only with {supported}. "
+            "Schema, command, stage, or output compatibility is not guaranteed."
+        )
+    return None
+
+
 def gpu_information() -> str | None:
     executable = shutil.which("nvidia-smi")
     if not executable:
@@ -107,6 +130,11 @@ def gpu_information() -> str | None:
         text=True,
     )
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
+def _execute_command(command: list[str], cwd: Path) -> int:
+    """Execute one managed command; kept separate for interruption testing."""
+    return subprocess.run(command, cwd=cwd).returncode
 
 
 def _run_logged(command: list[str], cwd: Path, action: str, project: Path) -> int:
@@ -127,7 +155,7 @@ def _run_logged(command: list[str], cwd: Path, action: str, project: Path) -> in
     }
     interrupted = False
     try:
-        code = subprocess.run(command, cwd=cwd).returncode
+        code = _execute_command(command, cwd)
     except KeyboardInterrupt:
         code = 130
         interrupted = True

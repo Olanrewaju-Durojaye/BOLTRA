@@ -15,6 +15,7 @@ class Residue:
     insertion_code: str
     name: str
     label_sequence_id: str = ""
+    author_chain: str = ""
 
     @property
     def author_id(self) -> str:
@@ -68,13 +69,14 @@ def _read_pdb(path: Path) -> dict[str, list[Residue]]:
                 continue
             seen[chain].add(key)
             raw.setdefault(chain, []).append((number, insertion, line[17:20].strip(), ""))
-    return _index_residues(raw)
+    return _index_residues(raw, {chain: chain for chain in raw})
 
 
 def _read_mmcif(path: Path) -> dict[str, list[Residue]]:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     raw: dict[str, list[tuple[int, str, str, str]]] = {}
     seen: dict[str, set[tuple[int, str]]] = {}
+    author_chains: dict[str, str] = {}
     index = 0
     while index < len(lines):
         if lines[index].strip() != "loop_":
@@ -109,8 +111,23 @@ def _read_mmcif(path: Path) -> dict[str, list[Residue]]:
                 model_column = positions.get("_atom_site.pdbx_PDB_model_num")
                 if model_column is not None and row[model_column] not in {"1", ".", "?"}:
                     continue
-                chain_column = positions.get("_atom_site.auth_asym_id", positions.get("_atom_site.label_asym_id"))
-                chain = row[chain_column] if chain_column is not None else "_"
+                # BoltzGen's mmCIF parser addresses chains by label_asym_id.  Keep
+                # auth_asym_id as provenance for the familiar author-facing name.
+                label_chain_column = positions.get("_atom_site.label_asym_id")
+                author_chain_column = positions.get("_atom_site.auth_asym_id")
+                if label_chain_column is not None:
+                    chain = row[label_chain_column]
+                elif author_chain_column is not None:
+                    chain = row[author_chain_column]
+                else:
+                    chain = "_"
+                author_chain = row[author_chain_column] if author_chain_column is not None else chain
+                previous_author_chain = author_chains.setdefault(chain, author_chain)
+                if previous_author_chain != author_chain:
+                    raise ValueError(
+                        f"mmCIF label chain {chain} maps to multiple author chains: "
+                        f"{previous_author_chain}, {author_chain}"
+                    )
                 number_text = row[positions["_atom_site.auth_seq_id"]]
                 if not re.fullmatch(r"-?\d+", number_text):
                     continue
@@ -131,12 +148,26 @@ def _read_mmcif(path: Path) -> dict[str, list[Residue]]:
                 )
             index += 1
         break
-    return _index_residues(raw)
+    return _index_residues(raw, author_chains)
 
 
-def _index_residues(raw: dict[str, list[tuple[int, str, str, str]]]) -> dict[str, list[Residue]]:
+def _index_residues(
+    raw: dict[str, list[tuple[int, str, str, str]]],
+    author_chains: dict[str, str],
+) -> dict[str, list[Residue]]:
     return {
-        chain: [Residue(chain, i, number, insertion, name, label) for i, (number, insertion, name, label) in enumerate(rows, 1)]
+        chain: [
+            Residue(
+                chain,
+                int(label) if re.fullmatch(r"[1-9]\d*", label) else i,
+                number,
+                insertion,
+                name,
+                label,
+                author_chains.get(chain, chain),
+            )
+            for i, (number, insertion, name, label) in enumerate(rows, 1)
+        ]
         for chain, rows in raw.items()
     }
 
@@ -185,11 +216,26 @@ def select_boltzgen_ranges(value: str, residues: list[Residue]) -> tuple[str, li
             raise ValueError("Use comma-separated BoltzGen indices/ranges, e.g. 38-51,61,91-101")
         start = int(match.group(1))
         end = int(match.group(2) or start)
-        if start < 1 or end < start or end > len(residues):
-            raise ValueError(f"BoltzGen range {item} is outside 1-{len(residues)}")
+        if start < 1 or end < start:
+            raise ValueError(f"Invalid BoltzGen range: {item}")
         indices.extend(range(start, end + 1))
-    unique = sorted(set(indices))
-    return compress_indices(unique), [residues[index - 1] for index in unique]
+    requested = sorted(set(indices))
+    lookup = {residue.boltzgen_index: residue for residue in residues}
+    missing = [index for index in requested if index not in lookup]
+    if missing:
+        raise ValueError(
+            "These BoltzGen indices are not resolved in the selected chain: "
+            + compress_indices(missing)
+        )
+    return compress_indices(requested), [lookup[index] for index in requested]
+
+
+def require_fixed_redesign_context(residues: list[Residue], selected: list[Residue]) -> None:
+    """Reject masks that leave BoltzGen 0.3.2 analysis without fixed atoms."""
+    if len(selected) >= len(residues):
+        raise ValueError(
+            "At least one resolved residue must remain fixed for BoltzGen 0.3.2 analysis"
+        )
 
 
 def _parse_author_id(value: str) -> tuple[int, str]:
@@ -221,10 +267,14 @@ def compress_indices(indices: list[int]) -> str:
 def write_mapping_csv(path: Path, residues: list[Residue], selected: set[int]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["chain", "boltzgen_index", "pdb_author_residue", "residue_name", "label_seq_id", "selected_for_design_or_binding"])
+        writer.writerow([
+            "boltzgen_chain", "author_chain", "boltzgen_index", "pdb_author_residue",
+            "residue_name", "label_seq_id", "selected_for_design_or_binding",
+        ])
         for residue in residues:
             writer.writerow([
                 residue.chain,
+                residue.author_chain or residue.chain,
                 residue.boltzgen_index,
                 residue.author_id,
                 residue.name,

@@ -128,8 +128,23 @@ def inspect_project(path: Path) -> ProjectStatus:
             target = str(expected)
         if step == "filtering":
             overview = (output / "final_ranked_designs" / "results_overview.pdf").is_file()
-            complete = complete and overview
-            evidence = f"{count}/{target} metric rows; overview PDF: {'yes' if overview else 'no'}"
+            analysis_required = "analysis" in configured
+            if expected is None:
+                analysis_complete = counts["analysis"] > 0
+            else:
+                analysis_complete = counts["analysis"] >= expected
+            upstream_ready = analysis_complete or not analysis_required
+            # Native filtering removes duplicate designs before writing the final
+            # table, so fewer rows than requested can be a valid terminal state.
+            complete = count > 0 and overview and upstream_ready
+            if expected is not None and count < expected and analysis_complete:
+                evidence = (
+                    f"{count}/{target} metric rows after native filtering/deduplication; "
+                    f"analysis: {counts['analysis']}/{expected}; "
+                    f"overview PDF: {'yes' if overview else 'no'}"
+                )
+            else:
+                evidence = f"{count}/{target} metric rows; overview PDF: {'yes' if overview else 'no'}"
         else:
             evidence = f"{count}/{target} output artifacts"
         stages.append(StageStatus(step, complete, evidence))
@@ -143,6 +158,30 @@ def inspect_project(path: Path) -> ProjectStatus:
             except OSError:
                 problems.append(f"Unreadable file: {candidate.relative_to(output)}")
     return ProjectStatus(project, output, expected, stages, problems, started)
+
+
+def audit_analysis_readiness(path: Path) -> ProjectStatus | None:
+    """Return a recognized complete project, or reject recognized incomplete output.
+
+    A standalone metrics directory without BOLTRA/BoltzGen project metadata returns None
+    and may still be analyzed through the archived-table workflow.
+    """
+    try:
+        status = inspect_project(path)
+    except FileNotFoundError:
+        return None
+    if status.problems:
+        raise RuntimeError(
+            "Post-design analysis is blocked because empty or unreadable artifacts were detected. "
+            "Use menu option 2 to inspect the project first."
+        )
+    if not status.complete:
+        incomplete = ", ".join(stage.name for stage in status.stages if not stage.complete)
+        raise RuntimeError(
+            "Post-design analysis is blocked because the project audit is incomplete "
+            f"({incomplete}). Use menu option 2 to inspect and resume the project first."
+        )
+    return status
 
 
 def status_text(status: ProjectStatus) -> str:

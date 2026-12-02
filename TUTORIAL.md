@@ -1,4 +1,4 @@
-# BOLTRA v1.0.0 Tutorial
+# BOLTRA v1.0.1 Tutorial
 
 This tutorial starts with a new Linux workstation and ends with design creation,
 safe recovery, and candidate analysis. Commands beginning with `$` are entered in
@@ -79,8 +79,10 @@ boltzgen download --help
 ```
 
 If the environment already contains BoltzGen, do not reinstall it merely to install
-BOLTRA. BOLTRA v1.0.0 was developed against BoltzGen 0.3.2; record the exact version
-used for every study because later BoltzGen schemas or metrics may change.
+BOLTRA. BOLTRA v1.0.1 was developed and tested against BoltzGen 0.3.2, which is the
+currently supported upstream version. BOLTRA reports a warning when another version
+is detected. Record the exact version used for every study because later BoltzGen
+schemas or metrics may change.
 
 ## 5. Install BOLTRA
 
@@ -89,9 +91,9 @@ Extract the release into its own directory. Use the exact downloaded filename:
 ```bash
 conda activate boltzgen
 cd ~/Downloads
-mkdir -p BOLTRA-v1.0.0
-unzip BOLTRA-v1.0.0.zip -d BOLTRA-v1.0.0
-cd ~/Downloads/BOLTRA-v1.0.0/boltzgen-workbench
+mkdir -p BOLTRA-v1.0.1
+unzip BOLTRA-v1.0.1.zip -d BOLTRA-v1.0.1
+cd ~/Downloads/BOLTRA-v1.0.1/boltzgen-workbench
 python -m pip install -e .
 hash -r
 python -c "import boltzgen_workbench; print(boltzgen_workbench.__version__)"
@@ -153,13 +155,17 @@ template and its referenced structure into the new project.
 Use a valid `.pdb`, `.cif`, or `.mmcif` file and enter the complete filename—not a
 directory. BOLTRA lists detected chains and their two coordinate systems:
 
-- **Author numbers** are residue identifiers written in the PDB/mmCIF file.
-- **BoltzGen indices** are one-based sequential positions among resolved residues in
-  the selected chain.
+- **Author numbers** are the deposited PDB/mmCIF residue identifiers, including
+  insertion codes where present.
+- **BoltzGen indices** are the identifiers interpreted by the upstream parser. For
+  PDB input, BOLTRA derives them from resolved polymer-residue order. For mmCIF
+  input, it uses the polymer label sequence identifiers and records the corresponding
+  author and label chain names.
 
 When author numbers are selected, BOLTRA converts them, displays the result for
-confirmation, and writes `residue_mapping.csv`. Unresolved residues cannot be
-invented or selected.
+confirmation, and writes `residue_mapping.csv`. Missing author positions,
+insertion-coded residues, and discontinuous numbering are handled explicitly;
+unresolved or absent residues cannot be invented or selected.
 
 Accepted selection syntax includes `90-94,97,102-108`. Spaces are optional. A blank
 binding site permits binding anywhere when the protocol allows it.
@@ -176,8 +182,8 @@ many structures BoltzGen attempts to generate. The final budget controls how man
 ranked/diverse structures the native filtering step retains; it cannot exceed the
 design count.
 
-The following examples reproduce the input conditions of the v1.0.0 functional
-pilot dataset. They are demonstrations, not universal biological defaults.
+The following examples reproduce the input conditions of the first seven-project
+functional pilot set. They are demonstrations, not universal biological defaults.
 
 ## 9. Peptide example
 
@@ -231,7 +237,9 @@ the target chain as context.
 
 BOLTRA maps that selection to
 `10,13,21,31..33,35..41,44,52..57,60..65,83,85..90,94..98,100,104,114,116,118..122`.
-To redesign every resolved residue instead, select `Entire resolved chain`.
+BoltzGen 0.3.2 analysis requires fixed structural context, so BOLTRA requires at
+least one resolved residue to remain outside the redesign mask. A selection that
+covers the complete resolved chain is rejected before project creation.
 
 A BoltzGen warning that designed residues also have a structure group asks you to
 confirm the intended backbone-conditioned redesign; it is not automatically an
@@ -317,6 +325,12 @@ Enter the project or `boltzgen_output` directory. BOLTRA reports each stage as
 complete or incomplete and offers to resume from the first incomplete stage while
 preserving compatible files. It may repeat a partially completed stage.
 
+Recovery is reconstructed conservatively at the pipeline-stage level. When
+candidate-level outputs are independently recognizable, BoltzGen may skip completed
+candidates within the resumed stage; otherwise, work from that partially completed
+stage may be repeated. BOLTRA does not assume that every intermediate file is a safe
+checkpoint.
+
 If Linux killed a worker during analysis, reducing workers is safer than repeatedly
 resuming with high concurrency. BOLTRA defaults to zero separate loader workers. Only
 increase `BOLTRA_NUM_WORKERS` after confirming ample RAM and swap.
@@ -337,7 +351,38 @@ menu-choice prompt is not interpreted as a threshold.
 Use observed distributions, protocol-specific literature, controls, and study goals
 to choose defensible thresholds. Do not treat pilot thresholds as universal.
 
-## 20. Understand selection classes
+If the project audit detects an incomplete stage, BOLTRA blocks post-design analysis
+and directs you to menu option 2. For example, `19/20 metric rows` must be recovered
+before the final table is treated as a complete 20-design result.
+
+## 20. Analyze archived metric tables
+
+Choose menu option 4 to analyze one or more compatible BoltzGen metric CSV files.
+For each table, provide a short unique source label such as `run_1` or `run_2`.
+BOLTRA retains the original identifier and creates a collision-safe identifier such
+as `run_2::design_spec_00`; the source CSV files are not edited.
+
+Define one or more named screening profiles. Each profile contains one or more metric
+rules, and the interface asks whether each comparison is strict or inclusive. Use an
+explicit inclusion only when it was prespecified or scientifically documented. Enter
+the complete `analysis_id` and record the reason; BOLTRA writes both to
+`screening_profiles.json`.
+
+The output directory contains:
+
+```text
+consolidated_profile_classifications.csv
+profile_overlap_counts.csv
+screening_profiles.json
+retrospective_summary.json
+retrospective_report.md
+retrospective_report.html
+```
+
+This workflow tests and reproduces metric-based selection logic. It cannot copy or
+inspect candidate structures that are no longer available.
+
+## 21. Understand selection classes
 
 Every design is assigned to one of four groups:
 
@@ -352,7 +397,7 @@ For up to 50 designs, plots label all points with compact trailing numbers. For 
 runs, BOLTRA labels at most 30 prioritized selected points to avoid an unreadable
 figure. Full identifiers always remain in the CSV and report.
 
-## 21. Interpret completion counts correctly
+## 22. Interpret completion counts correctly
 
 Design filenames are zero-based: IDs `00` through `19` are 20 structures. This does
 not imply that 19 structures were generated. However, table row counts are literal:
@@ -360,13 +405,20 @@ if BOLTRA reports `19/20 metric rows`, one generated design lacks an analysis re
 Inspect or resume the analysis stage rather than inferring completeness from the
 largest filename.
 
-## 22. Important outputs
+Native filtering may subsequently remove duplicates or candidates that fail its
+criteria. Therefore, a completed 20-design project can legitimately contain fewer
+than 20 rows in `final_ranked_designs` when the status report separately confirms
+`analysis: 20/20` and describes the smaller value as being after native
+filtering/deduplication. That situation is different from an incomplete 19/20
+analysis table.
+
+## 23. Important outputs
 
 At project level:
 
 ```text
 design_specification.yaml
-project_metadata.yaml
+project_settings.json
 residue_mapping.csv                 # when conversion was used
 boltra_execution_log.jsonl
 inputs/
@@ -378,7 +430,7 @@ refolded structures, configuration files, metrics, final rankings, and its overv
 PDF. Each BOLTRA post-analysis creates a separate directory containing CSV tables,
 plots, captions, JSON settings, reports, and candidate structures.
 
-## 23. Troubleshooting
+## 24. Troubleshooting
 
 ### `EnvironmentNameNotFound: boltzgen`
 
@@ -401,8 +453,21 @@ The project-root question expects a directory. Use a path such as
 
 ### Residue end is higher than chain length
 
-Author residue numbers were probably supplied as BoltzGen sequential indices. Rerun
+Author residue numbers were probably supplied as BoltzGen-native indices. Rerun
 the guided flow and choose `PDB/mmCIF author residue numbers` so BOLTRA converts them.
+
+### An mmCIF author chain is renamed in the generated specification
+
+mmCIF files can use different author and label chain identifiers. BOLTRA displays
+both when they differ and writes the label chain identifier required by BoltzGen.
+Confirm the mapping shown by BOLTRA and retain `residue_mapping.csv` with the project.
+
+### Filtering reports fewer rows than the requested design count
+
+Use menu option 2 to inspect the stage-specific status. If analysis is complete for
+all requested candidates and the smaller count is explicitly reported after native
+filtering/deduplication, recovery is not required. If analysis itself is incomplete,
+resume from the first incomplete stage before post-design interpretation.
 
 ### GitHub asks for a username while cloning a public repository
 
@@ -424,7 +489,7 @@ journalctl -k --since "30 minutes ago" | grep -Ei 'out of memory|oom|killed proc
 Follow section 6, verify `BOLTZGEN_ROOT`, open a new terminal or export it in the
 current one, then relaunch BOLTRA.
 
-## 24. Reproducibility checklist
+## 25. Reproducibility checklist
 
 Before archiving a study, retain:
 
@@ -443,20 +508,6 @@ Always cite BoltzGen as the underlying design engine, cite the archived BOLTRA r
 and describe BOLTRA as an orchestration and analysis layer rather than a generative
 model.
 
----
-
-## For questions
-Please contact the corresponding authors:
-
-Corresponding authors:
-    Olanrewaju Ayodeji Durojaye;
-    Rachid Daoud
-
-Institution:
-    Chemical and Biochemical Sciences, Green Process Engineering,
-    University Mohammed VI Polytechnic,
-    43150 Ben Guerir, Morocco
-
-Email:
-    olanrewaju.ayodeji-durojaye-ext@um6p.ma;
-    rachid.daoud@um6p.ma
+The functional and robustness pilot dataset is available through the versioned
+Zenodo record under concept DOI `10.5281/zenodo.22872771`. Use the DOI of the exact
+dataset version analyzed when reporting a study.

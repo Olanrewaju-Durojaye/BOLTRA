@@ -4,15 +4,25 @@ import sys
 import shutil
 from pathlib import Path
 
+from . import __version__
 from .analysis import analyze, available_metrics, load_metrics, metric_statistics
 from .project import create_project, safe_project_name, save_metadata
 from .runner import (
     resource_warnings,
+    boltzgen_compatibility_warning,
+    boltzgen_version,
     resume_pipeline,
     run_pipeline,
     safe_worker_count,
     system_resources,
     validate,
+)
+from .retrospective import (
+    MetricTable,
+    ScreeningProfile,
+    ScreeningRule,
+    analyze_metric_tables,
+    consolidate_metric_tables,
 )
 from .scaffolds import (
     copy_scaffolds,
@@ -30,8 +40,14 @@ from .spec import (
     validate_ligand_structure_file,
     write_spec,
 )
-from .status import inspect_project, status_text
-from .structure import convert_author_ranges, read_structure, select_boltzgen_ranges, write_mapping_csv
+from .status import audit_analysis_readiness, inspect_project, status_text
+from .structure import (
+    convert_author_ranges,
+    read_structure,
+    require_fixed_redesign_context,
+    select_boltzgen_ranges,
+    write_mapping_csv,
+)
 
 
 def ask(prompt: str, default: str | None = None) -> str:
@@ -103,6 +119,11 @@ def _show_run_preflight(project: Path, num_designs: int) -> None:
     print(f"  Swap: {swap} total")
     print(f"  Disk: {resources.free_disk_gib:g} GiB free at the project location")
     print(f"  BoltzGen data-loader workers: {workers} (safe default; override with BOLTRA_NUM_WORKERS)")
+    detected = boltzgen_version()
+    print(f"  BoltzGen version: {detected}")
+    compatibility = boltzgen_compatibility_warning(detected)
+    if compatibility:
+        print(f"  WARNING: {compatibility}")
     for warning in resource_warnings(resources, num_designs, workers):
         print(f"  WARNING: {warning}")
 
@@ -178,23 +199,27 @@ def new_design() -> None:
     chain_ids = list(chains)
     for index, chain_id in enumerate(chain_ids, 1):
         residues = chains[chain_id]
-        print(f"  ({index}) Chain {chain_id}: {len(residues)} resolved residues; "
-              f"author range {residues[0].author_id}-{residues[-1].author_id}; BoltzGen range 1-{len(residues)}")
+        author = residues[0].author_chain or chain_id
+        chain_label = f"Chain {chain_id}" if author == chain_id else f"Chain {chain_id} (author chain {author})"
+        print(f"  ({index}) {chain_label}: {len(residues)} resolved residues; "
+              f"author range {residues[0].author_id}-{residues[-1].author_id}; "
+              f"BoltzGen range {residues[0].boltzgen_index}-{residues[-1].boltzgen_index}")
     chain = chain_ids[choose("Select the target chain", [f"Chain {value}" for value in chain_ids])]
     chain_residues = chains[chain]
     if kind == 3:
-        scope = choose("Which part of the selected chain should be redesigned?",
-                       ["Entire resolved chain", "Specific residues or ranges"])
-        if scope == 0:
-            site = f"1..{len(chain_residues)}"
-            selected = list(chain_residues)
-            original_site = site
-            numbering = "boltzgen"
-            print(f"\nThe complete resolved chain will be redesigned using BoltzGen indices {site}.")
-        else:
-            site, selected, original_site, numbering = _residue_selection(
-                chain_residues, "Residues to redesign", False
-            )
+        print(
+            "\nBoltzGen 0.3.2 analysis requires fixed structural context. "
+            "Select fewer than all resolved residues for redesign."
+        )
+        site, selected, original_site, numbering = _residue_selection(
+            chain_residues, "Residues to redesign", False
+        )
+        if site != "CANCEL":
+            try:
+                require_fixed_redesign_context(chain_residues, selected)
+            except ValueError as exc:
+                print(f"Whole-chain redesign was not accepted: {exc}.")
+                return
     else:
         site, selected, original_site, numbering = _residue_selection(
             chain_residues, "Binding-site residues (blank permits binding anywhere)", True
@@ -251,7 +276,7 @@ def new_design() -> None:
         spec = protein_redesign_spec(copied_target.name, chain, site)
         details = {
             "kind": "protein_redesign",
-            "redesign_scope": "entire_resolved_chain" if scope == 0 else "specific_residues",
+            "redesign_scope": "specific_residues",
             "residues_to_redesign_input": original_site,
             "residues_to_redesign_input_numbering": numbering,
             "residues_to_redesign_boltzgen": site,
@@ -264,7 +289,9 @@ def new_design() -> None:
     binding_numbering = numbering if kind != 3 else None
     binding_boltzgen = site if kind != 3 else None
     save_metadata(project, {**details, "target": copied_target.name, "target_source": str(target),
-                            "target_chain": chain, "binding_site_input": binding_input,
+                            "target_chain": chain,
+                            "target_author_chain": chain_residues[0].author_chain or chain,
+                            "binding_site_input": binding_input,
                             "binding_site_input_numbering": binding_numbering,
                             "binding_site_boltzgen": binding_boltzgen, "num_designs": num_designs,
                             "budget": budget, "protocol": protocol})
@@ -363,8 +390,11 @@ def _show_chains(chains: dict) -> list[str]:
     chain_ids = list(chains)
     for index, chain_id in enumerate(chain_ids, 1):
         residues = chains[chain_id]
-        print(f"  ({index}) Chain {chain_id}: {len(residues)} resolved residues; "
-              f"author range {residues[0].author_id}-{residues[-1].author_id}; BoltzGen range 1-{len(residues)}")
+        author = residues[0].author_chain or chain_id
+        chain_label = f"Chain {chain_id}" if author == chain_id else f"Chain {chain_id} (author chain {author})"
+        print(f"  ({index}) {chain_label}: {len(residues)} resolved residues; "
+              f"author range {residues[0].author_id}-{residues[-1].author_id}; "
+              f"BoltzGen range {residues[0].boltzgen_index}-{residues[-1].boltzgen_index}")
     return chain_ids
 
 
@@ -483,7 +513,9 @@ def new_scaffold_design(kind: str) -> None:
     protocol = "nanobody-anything" if kind == "nanobody" else "antibody-anything"
     save_metadata(project, {
         "kind": kind, "target": copied_target.name, "target_source": str(target),
-        "target_chain": target_chain, "binding_site_input": original_site,
+        "target_chain": target_chain,
+        "target_author_chain": target_residues[0].author_chain or target_chain,
+        "binding_site_input": original_site,
         "binding_site_input_numbering": numbering, "binding_site_boltzgen": site,
         "scaffold_source": "discovered" if source == 0 else "custom",
         "scaffolds": scaffold_names, "custom_framework_source": str(framework) if framework else None,
@@ -539,6 +571,7 @@ def post_design() -> None:
         run_dir = Path(ask("Path to a completed BoltzGen output directory")).expanduser().resolve()
         try:
             frame, source = load_metrics(run_dir)
+            audit_analysis_readiness(run_dir)
             break
         except FileNotFoundError as exc:
             print(f"Output not ready: {exc}")
@@ -578,11 +611,71 @@ def post_design() -> None:
         print(f"WARNING: {summary['warning']}")
 
 
+def retrospective_analysis() -> None:
+    print("\nAnalyze one or more archived BoltzGen metric tables with preserved source provenance.")
+    count = ask_int("Number of CSV metric tables", 2, 1, 100)
+    tables: list[MetricTable] = []
+    for index in range(1, count + 1):
+        path = ask_file(f"Path to metric table {index}")
+        label = safe_project_name(ask(f"Short source label for table {index}", f"run_{index}"))
+        tables.append(MetricTable(path, label))
+
+    frame = consolidate_metric_tables(tables)
+    metrics = available_metrics(frame)
+    if not metrics:
+        raise RuntimeError("No recognized numerical scientific metrics were found")
+    print(f"\nConsolidated {len(frame)} records with {frame['analysis_id'].nunique()} unique analysis IDs.")
+    print("Example analysis IDs: " + ", ".join(frame["analysis_id"].head(3)))
+
+    profile_count = ask_int("Number of named screening profiles", 2, 1, 20)
+    profiles: list[ScreeningProfile] = []
+    operators = ["> (strictly greater)", ">= (greater than or equal)",
+                 "< (strictly lower)", "<= (lower than or equal)"]
+    symbols = [">", ">=", "<", "<="]
+    for profile_index in range(1, profile_count + 1):
+        name = safe_project_name(ask(f"Name for screening profile {profile_index}", f"profile_{profile_index}"))
+        rule_count = ask_int(f"Number of rules in {name}", 2, 1, len(metrics))
+        remaining = list(metrics)
+        rules: list[ScreeningRule] = []
+        for rule_index in range(1, rule_count + 1):
+            metric_index = choose(
+                f"Select metric {rule_index} for {name}",
+                [f"{metric.label} [{metric.name}]" for metric in remaining],
+            )
+            metric = remaining.pop(metric_index)
+            operator = symbols[choose(f"Comparison operator for {metric.label}", operators)]
+            threshold = ask_float(f"Threshold for {metric.label}")
+            rules.append(ScreeningRule(metric.name, operator, threshold))
+        raw_inclusions = ask(
+            "Explicit analysis IDs to include after the strict intersection "
+            "(comma-separated; blank for none)", ""
+        )
+        inclusions = tuple(value.strip() for value in raw_inclusions.split(",") if value.strip())
+        reason = ask("Reason for explicit inclusion") if inclusions else None
+        profiles.append(ScreeningProfile(name, tuple(rules), inclusions, reason))
+
+    root = Path(ask(
+        "Directory in which to create the retrospective analysis",
+        "~/boltra-retrospective-analyses",
+    )).expanduser().resolve()
+    analysis_name = safe_project_name(ask("Analysis name", "analysis_1"))
+    output = root / analysis_name
+    if output.exists():
+        raise ValueError(f"Analysis already exists; BOLTRA will not overwrite it: {output}")
+    root.mkdir(parents=True, exist_ok=True)
+    summary = analyze_metric_tables(tables, output, profiles)
+    print(f"\nRetrospective analysis written to {output}")
+    for profile in summary["profiles"]:
+        print(f"  {profile['name']}: {profile['final_selected_count']}/{summary['total_records']}")
+    print("Profile overlap table: " + str(output / "profile_overlap_counts.csv"))
+
+
 def main() -> None:
-    print("\nBOLTRA v1.0.0 — guided BoltzGen design, recovery, and analysis\n")
+    print(f"\nBOLTRA v{__version__} — guided BoltzGen design, recovery, and analysis\n")
     option = choose("Select a function", ["Create a guided design or redesign project",
                                            "Open a project: inspect status or resume",
-                                           "Perform post-design analysis", "Exit"])
+                                           "Perform post-design analysis",
+                                           "Analyze archived metric tables", "Exit"])
     try:
         if option == 0:
             new_design()
@@ -590,6 +683,8 @@ def main() -> None:
             project_manager()
         elif option == 2:
             post_design()
+        elif option == 3:
+            retrospective_analysis()
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
